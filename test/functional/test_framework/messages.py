@@ -2503,6 +2503,22 @@ class msg_swcap(msg_swapnet):
     __slots__ = ()
     msgtype = b"swcap"
 
+class msg_swdget(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swdget"
+
+class msg_swdir(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swdir"
+
+class msg_swrget(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swrget"
+
+class msg_swref(msg_swapnet):
+    __slots__ = ()
+    msgtype = b"swref"
+
 class msg_swoget(msg_swapnet):
     __slots__ = ()
     msgtype = b"swoget"
