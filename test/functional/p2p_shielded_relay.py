@@ -27,9 +27,10 @@ from test_framework.messages import (
     msg_generic,
     msg_getdata,
     msg_mempool,
+    msg_ping,
     ser_uint256,
 )
-from test_framework.p2p import MESSAGEMAP, P2PInterface
+from test_framework.p2p import MESSAGEMAP, P2PInterface, p2p_lock
 from test_framework.shielded_utils import (
     encrypt_and_unlock_wallet,
     ensure_ring_diversity,
@@ -43,6 +44,9 @@ NODE_SHIELDED = (1 << 8)
 MAX_BLOCKTXN_DEPTH = 10
 MAX_SHIELDED_TX_SIZE = 6_500_000
 MAX_INITIAL_BROADCAST_DELAY = 15 * 60
+# Seconds for the per-peer shielded relay bucket to refill from empty:
+# MAX_PROTOCOL_MESSAGE_LENGTH at MAX_SHIELDED_TX_RELAY_BYTES_PER_SECOND.
+SHIELDED_RELAY_BUCKET_REFILL_SECONDS = 16_000_000 // 500_000 + 1
 INBOUND_INVENTORY_BROADCAST_INTERVAL = 5
 HIGH_SHIELDED_FEE_DELTA = 100_000_000
 # `setmocktime` is second-granular, while peers track their next inventory slot
@@ -433,13 +437,31 @@ class P2PShieldedRelayTest(BitcoinTestFramework):
         rate_limit_getdata = msg_getdata()
         rate_limit_getdata.inv = [CInv(MSG_TX, int(rate_limit_txid, 16))]
         baseline_tx_limited = int(get_shielded_peer_stats()["shieldedtx_rate_limited"])
-        trigger_rate_limit_counter(
-            peer_rate_limit_tx,
-            lambda: rate_limit_getdata,
-            "shieldedtx_rate_limited",
-            baseline_tx_limited,
-            "shieldedtx getdata relay",
-        )
+        # A getdata the relay budget cannot cover stays queued until the bucket
+        # refills, and the node reads nothing else from that peer until then,
+        # so a ping would wait for the refill. Mocktime holds the refill at
+        # zero: wait for the counter or the pong, whichever comes first, then
+        # move mocktime on so the queued requests drain.
+        batch_size = 4 if self.options.v2transport else 64
+        for batch in range(80):
+            for _ in range(batch_size):
+                peer_rate_limit_tx.send_message(rate_limit_getdata)
+            nonce = 0x5e1a0000 + batch
+            peer_rate_limit_tx.send_message(msg_ping(nonce=nonce))
+
+            def batch_done():
+                if int(get_shielded_peer_stats()["shieldedtx_rate_limited"]) > baseline_tx_limited:
+                    return True
+                with p2p_lock:
+                    pong = peer_rate_limit_tx.last_message.get("pong")
+                    return pong is not None and pong.nonce == nonce
+
+            self.wait_until(batch_done, timeout=120)
+            if int(get_shielded_peer_stats()["shieldedtx_rate_limited"]) > baseline_tx_limited:
+                break
+        else:
+            raise AssertionError("did not observe shieldedtx_rate_limited increment for shieldedtx getdata relay")
+        self.set_mocktime_and_sync(node, [peer_rate_limit_tx], SHIELDED_RELAY_BUCKET_REFILL_SECONDS)
 
         self.log.info("Non-shielded peers must not receive shielded tx payloads over getdata")
         peer_non_shielded_fetch = node.add_p2p_connection(
