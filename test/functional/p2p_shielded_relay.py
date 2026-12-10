@@ -623,6 +623,14 @@ class P2PShieldedRelayTest(BitcoinTestFramework):
         peer_v2_mempool_non_shielded.send_message(msg_mempool())
         peer_v2_mempool_shielded.sync_with_ping(timeout=120)
         peer_v2_mempool_non_shielded.sync_with_ping(timeout=120)
+        # The reply goes out at the peers' next inbound inventory slot, which can
+        # still be ahead after the overshoot. Both requests are in now, so moving
+        # past any slot cannot spend it early.
+        self.set_mocktime_and_sync(
+            node,
+            [peer_v2_mempool_shielded, peer_v2_mempool_non_shielded],
+            MAX_INITIAL_BROADCAST_DELAY,
+        )
         self.wait_for_tx_relay(
             peer_v2_mempool_shielded,
             [mixed_v2_send_txid, v2_ingress_tx_a["txid"]],
